@@ -35,17 +35,7 @@ pub(crate) fn tokenize_line(
     code: &str,
     source: SourceId,
 ) -> (Option<Vec<SpannedToken>>, Vec<LineLexerError>) {
-    let len = code.chars().count();
-    let eoi = Span::new(source.clone(), len, len);
-    let tokens: Vec<(char, Span)> = code
-        .chars()
-        .enumerate()
-        .map(|(i, c)| (c, Span::new(source.clone(), i, i + 1)))
-        .collect();
-    let stream = Stream::from_iter(tokens).map(eoi, |(t, s): (char, Span)| (t, s));
-    let (output, errors) = line_parser().parse(stream).into_output_errors();
-    let errors = errors.into_iter().map(|e| e.into_owned()).collect();
-    (output, errors)
+    tokenize_at(code, 0, source)
 }
 
 pub(crate) fn tokenize_spanned_line(
@@ -53,21 +43,38 @@ pub(crate) fn tokenize_spanned_line(
     source: SourceId,
 ) -> (Option<Vec<SpannedToken>>, Vec<LineLexerError>) {
     let (line, span) = spanned_line.take();
-    let eoi = Span::new(source.clone(), span.end(), span.end());
-    let tokens: Vec<(char, Span)> = line
-        .chars()
-        .enumerate()
-        .map(|(i, c)| {
-            (
-                c,
-                Span::new(source.clone(), span.start() + i, span.start() + i + 1),
-            )
-        })
-        .collect();
-    let stream = Stream::from_iter(tokens).map(eoi, |(t, s): (char, Span)| (t, s));
+    debug_assert_eq!(span.len(), line.len());
+    tokenize_at(line, span.start(), source)
+}
+
+/// Tokenize `line`, which starts `offset` bytes into its source.
+fn tokenize_at(
+    line: &str,
+    offset: usize,
+    source: SourceId,
+) -> (Option<Vec<SpannedToken>>, Vec<LineLexerError>) {
+    let (chars, eoi) = spanned_chars(line, offset, source);
+    let stream = Stream::from_iter(chars).map(eoi, |(t, s): (char, Span)| (t, s));
     let (output, errors) = line_parser().parse(stream).into_output_errors();
     let errors = errors.into_iter().map(|e| e.into_owned()).collect();
     (output, errors)
+}
+
+/// Each character of `line` with the bytes it takes up in the source, and the
+/// empty span at the end of `line`.
+///
+/// A span is a byte range, so a character's span is as long as the character
+/// is in UTF-8, not one.
+fn spanned_chars(line: &str, offset: usize, source: SourceId) -> (Vec<(char, Span)>, Span) {
+    let chars = line
+        .char_indices()
+        .map(|(i, c)| {
+            let start = offset + i;
+            (c, Span::new(source.clone(), start, start + c.len_utf8()))
+        })
+        .collect();
+    let end = offset + line.len();
+    (chars, Span::new(source, end, end))
 }
 
 fn line_parser<'src, I>() -> impl LineLexer<'src, I, Vec<SpannedToken>>
@@ -244,22 +251,15 @@ mod tests {
 
     use crate::token::{SpannedToken, Token};
 
-    use super::{line_parser, LineLexerError};
+    use super::{line_parser, spanned_chars, LineLexerError};
 
     fn span(range: Range<usize>) -> Span {
         Span::new(SourceId::empty(), range.start, range.end)
     }
 
     fn test(code: &str) -> Result<Vec<SpannedToken>, Vec<LineLexerError>> {
-        let source = SourceId::empty();
-        let len = code.chars().count();
-        let eoi = Span::new(source.clone(), len, len);
-        let tokens: Vec<(char, Span)> = code
-            .chars()
-            .enumerate()
-            .map(|(i, c)| (c, Span::new(source.clone(), i, i + 1)))
-            .collect();
-        let stream = Stream::from_iter(tokens).map(eoi, |(t, s): (char, Span)| (t, s));
+        let (chars, eoi) = spanned_chars(code, 0, SourceId::empty());
+        let stream = Stream::from_iter(chars).map(eoi, |(t, s): (char, Span)| (t, s));
         line_parser()
             .parse(stream)
             .into_result()

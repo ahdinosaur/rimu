@@ -7,6 +7,9 @@ use std::{
 use crate::SourceId;
 
 /// A span of source code.
+///
+/// The offsets count bytes of the source, never characters, so
+/// `&source[span.range()]` is the text a span names.
 #[derive(Clone, PartialOrd, Ord, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Span {
     source: SourceId,
@@ -38,6 +41,7 @@ impl Span {
         self.end
     }
 
+    /// The range of bytes a [`Span`] covers in its source.
     pub const fn range(&self) -> Range<usize> {
         self.start..self.end
     }

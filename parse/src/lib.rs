@@ -14,8 +14,7 @@ pub(crate) use token::{SpannedToken, Token};
 pub fn parse_expression(code: &str, source: SourceId) -> (Option<SpannedExpression>, Vec<Error>) {
     let mut errors = Vec::new();
 
-    let len = code.chars().count();
-    let eoi = Span::new(source.clone(), len, len);
+    let eoi = Span::new(source.clone(), code.len(), code.len());
 
     let (tokens, lex_errors) = tokenize_expression(code, source.clone());
     errors.append(&mut lex_errors.into_iter().map(Error::Lexer).collect());
@@ -33,8 +32,7 @@ pub fn parse_expression(code: &str, source: SourceId) -> (Option<SpannedExpressi
 pub fn parse_block(code: &str, source: SourceId) -> (Option<SpannedBlock>, Vec<Error>) {
     let mut errors = Vec::new();
 
-    let len = code.chars().count();
-    let eoi = Span::new(source.clone(), len, len);
+    let eoi = Span::new(source.clone(), code.len(), code.len());
 
     let (tokens, lex_errors) = tokenize_block(code, source.clone());
     errors.append(&mut lex_errors.into_iter().map(Error::Lexer).collect());
@@ -55,7 +53,7 @@ mod tests {
 
     use pretty_assertions::assert_eq;
     use rimu_ast::{BinaryOperator, Block, Expression, SpannedBlock, SpannedExpression};
-    use rimu_meta::{SourceId, Span, Spanned};
+    use rimu_meta::{ErrorReport, SourceId, Span, Spanned};
 
     use crate::{parse_block, parse_expression, Error};
 
@@ -227,5 +225,92 @@ a:
 
         assert_eq!(actual_expr, expected_expr);
         assert_eq!(errors.len(), 0);
+    }
+
+    // The sources below hold `é`, two bytes, one character and one UTF-16
+    // unit, and `𝄞`, four bytes, one character and two UTF-16 units. So a
+    // count of bytes, of characters and of UTF-16 units each gives a
+    // different offset for whatever follows them.
+
+    #[test]
+    fn block_span_is_byte_range() {
+        let source = "a: \"é𝄞\"\nb: \"𝄞é\" + c\n";
+        let (block, errors) = test_block(source);
+        assert_eq!(errors.len(), 0);
+
+        let block = block.unwrap();
+        let Block::Object(entries) = block.inner() else {
+            panic!("expected an object, found {:?}", block);
+        };
+
+        let (key, value) = &entries[0];
+        assert_eq!(&source[key.span().range()], "a");
+        assert_eq!(&source[value.span().range()], "\"é𝄞\"");
+
+        let (key, value) = &entries[1];
+        assert_eq!(&source[key.span().range()], "b");
+        assert_eq!(&source[value.span().range()], "\"𝄞é\" + c");
+        let Block::Expression(Expression::Binary { left, right, .. }) = value.inner() else {
+            panic!("expected a binary expression, found {:?}", value);
+        };
+        assert_eq!(&source[left.span().range()], "\"𝄞é\"");
+        assert_eq!(&source[right.span().range()], "c");
+    }
+
+    #[test]
+    fn block_error_span_is_byte_range() {
+        let source = "a: \"é𝄞\"\nb: \"𝄞é\" + )\n";
+        let (_block, errors) = test_block(source);
+
+        let reports: Vec<ErrorReport> = errors.into_iter().map(Into::into).collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(&source[reports[0].span.range()], ")");
+    }
+
+    #[test]
+    fn expr_span_is_byte_range() {
+        let source = "\"é𝄞\" + c";
+        let (expr, errors) = test_expression(source);
+        assert_eq!(errors.len(), 0);
+
+        let expr = expr.unwrap();
+        assert_eq!(&source[expr.span().range()], source);
+        let Expression::Binary { left, right, .. } = expr.inner() else {
+            panic!("expected a binary expression, found {:?}", expr);
+        };
+        assert_eq!(&source[left.span().range()], "\"é𝄞\"");
+        assert_eq!(&source[right.span().range()], "c");
+    }
+
+    #[test]
+    fn expr_lexer_error_span_is_byte_range() {
+        let source = "\"é𝄞\" ~ c";
+        let (_expr, errors) = test_expression(source);
+
+        let reports: Vec<ErrorReport> = errors.into_iter().map(Into::into).collect();
+        // The lexer's error comes first. The compiler adds its own, over the
+        // tokens the lexer recovered.
+        assert_eq!(&source[reports[0].span.range()], "~");
+    }
+
+    #[test]
+    fn expr_end_of_input_error_is_at_byte_length() {
+        let source = "\"é𝄞\" +";
+        let (_expr, errors) = test_expression(source);
+
+        let reports: Vec<ErrorReport> = errors.into_iter().map(Into::into).collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].span.range(), source.len()..source.len());
+    }
+
+    #[test]
+    fn block_end_of_input_error_is_at_byte_length() {
+        // No line follows the key, so the compiler runs out of tokens.
+        let source = "a: \"é𝄞\"\nb:";
+        let (_block, errors) = test_block(source);
+
+        let reports: Vec<ErrorReport> = errors.into_iter().map(Into::into).collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].span.range(), source.len()..source.len());
     }
 }

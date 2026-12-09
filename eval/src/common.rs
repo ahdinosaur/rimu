@@ -22,8 +22,7 @@ pub fn call(span: Span, function: Function, args: &[SpannedValue]) -> Result<Spa
     let mut body_env = Environment::new_with_parent(function_env);
 
     // Insert each call-site argument into the body env with its span intact.
-    for index in 0..function.args.len() {
-        let arg_name = function.args[index].clone();
+    for (index, arg_name) in function.args.iter().enumerate() {
         let arg = args
             .get(index)
             .cloned()
@@ -31,7 +30,7 @@ pub fn call(span: Span, function: Function, args: &[SpannedValue]) -> Result<Spa
                 span: span.clone(),
                 index,
             })?;
-        body_env.insert(arg_name, arg);
+        body_env.insert(arg_name.clone(), arg);
     }
 
     let body_env = Rc::new(RefCell::new(body_env));
