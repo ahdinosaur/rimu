@@ -30,7 +30,7 @@ pub enum EvalError {
         index: isize,
         length: usize,
     },
-    #[error("key error, key: {key}, object: {object:?}")]
+    #[error("key error, key: {key}, object: {}", SerdeValue::Object(*object.clone()))]
     KeyNotFound {
         key_span: Span,
         key: String,

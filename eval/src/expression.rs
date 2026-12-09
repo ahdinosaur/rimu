@@ -911,4 +911,28 @@ mod tests {
 
         assert_eq!(actual, expected);
     }
+
+    // The messages of the two ways to read a key an object does not hold print
+    // the object by its `Display`, with no variant's name.
+    #[test]
+    fn key_error_message_by_dot_names_no_variant() {
+        let actual = test_code(r#"{ name: "web", tags: ["a", "b"] }.port"#, None)
+            .expect_err("the object holds no port");
+
+        assert_eq!(
+            actual.to_string(),
+            r#"key error, key: port, object: {"name": web, "tags": [a, b]}"#
+        );
+    }
+
+    #[test]
+    fn key_error_message_by_index_names_no_variant() {
+        let actual = test_code(r#"{ name: "web", tags: ["a", "b"] }["port"]"#, None)
+            .expect_err("the object holds no port");
+
+        assert_eq!(
+            actual.to_string(),
+            r#"key error, key: port, object: {"name": web, "tags": [a, b]}"#
+        );
+    }
 }

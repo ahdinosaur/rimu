@@ -76,6 +76,8 @@ impl Display for SerdeValue {
         match self {
             SerdeValue::Null => write!(f, "null"),
             SerdeValue::Boolean(boolean) => write!(f, "{}", boolean),
+            // TODO(cc): a string is written without quotes, so an error message
+            // shows `web` where the source says `"web"`; decide whether to quote.
             SerdeValue::String(string) => write!(f, "{}", string),
             SerdeValue::Number(number) => write!(f, "{}", number),
             SerdeValue::Function(function) => write!(f, "{}", function),

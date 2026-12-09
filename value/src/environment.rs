@@ -113,7 +113,7 @@ fn value_get_in<'a>(value: &'a SpannedValue, keys: &[&str]) -> Option<&'a Spanne
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum EnvironmentError {
-    #[error("context value is not an object: {:?}", value)]
+    #[error("context value is not an object: {value}")]
     InvalidEnvironmentValue { value: Box<SerdeValue> },
 }
 
@@ -177,5 +177,13 @@ mod tests {
             Value::String(s) => assert_eq!(s, "/abs"),
             other => panic!("expected String, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn invalid_environment_value_message_names_no_variant() {
+        let error = Environment::from_value(&SerdeValue::String("web".into()), None)
+            .expect_err("a string is no environment");
+
+        assert_eq!(error.to_string(), "context value is not an object: web");
     }
 }
