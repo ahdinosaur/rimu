@@ -453,10 +453,15 @@ impl Evaluator {
                 let index = get_index(container_span, index_span, index_value, list.len(), false)?;
                 list[index as usize].clone()
             }
+            // An index into a string counts characters, as an index into the
+            // list of its characters would.
             (Value::String(string), index_value) => {
-                let index =
-                    get_index(container_span, index_span, index_value, string.len(), false)?;
-                let ch = string[index as usize..].chars().next().unwrap();
+                let length = string.chars().count();
+                let index = get_index(container_span, index_span, index_value, length, false)?;
+                let ch = string
+                    .chars()
+                    .nth(index)
+                    .expect("get_index keeps an index below the count of characters");
                 Spanned::new(Value::String(ch.into()), span.clone())
             }
             (Value::Object(object), Value::String(key)) => {
@@ -563,17 +568,20 @@ impl Evaluator {
                     }
                 }
             }
+            // A slice of a string counts characters, as a slice of the list of
+            // its characters would.
             Value::String(string) => {
-                let length = string.len();
+                let chars: Vec<char> = string.chars().collect();
+                let length = chars.len();
                 match (start.clone(), end.clone()) {
                     (None, None) => Value::String(string),
                     (Some((start, start_span)), None) => {
                         let start = get_index(container_span, start_span, start, length, false)?;
-                        Value::String(string[start..].to_string())
+                        Value::String(chars[start..].iter().collect())
                     }
                     (None, Some((end, end_span))) => {
                         let end = get_index(container_span, end_span, end, length, true)?;
-                        Value::String(string[..end].to_string())
+                        Value::String(chars[..end].iter().collect())
                     }
                     (Some((start, start_span)), Some((end, end_span))) => {
                         let start =
@@ -586,7 +594,7 @@ impl Evaluator {
                                 end,
                             });
                         }
-                        Value::String(string[start..end].to_string())
+                        Value::String(chars[start..end].iter().collect())
                     }
                 }
             }

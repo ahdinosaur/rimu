@@ -28,7 +28,8 @@ pub fn length() -> Function {
         let (arg, arg_span) = &args[0].clone().take();
         let value = match arg {
             Value::List(list) => list.len().into(),
-            Value::String(string) => string.len().into(),
+            // A string's length counts characters, the unit its index counts.
+            Value::String(string) => string.chars().count().into(),
             _ => {
                 return Err(EvalError::TypeError {
                     span: arg_span.clone(),

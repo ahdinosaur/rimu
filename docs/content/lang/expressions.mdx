@@ -263,6 +263,8 @@ list[-2]
 string[2]
 ```
 
+An index into a string counts characters, each a Unicode scalar value, not bytes, so `"é𝄞x"[1]` is `"𝄞"`.
+
 ```rimu
 object["a"]
 ```
@@ -286,6 +288,8 @@ list[2:5]
 ```rimu
 string[2:5]
 ```
+
+A slice of a string counts characters, as an index does, so `"é𝄞x"[1:]` is `"𝄞x"`.
 
 ## Notes
 
