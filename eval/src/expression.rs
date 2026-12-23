@@ -1,13 +1,16 @@
 // with help from
 // - https://github.com/DennisPrediger/SLAC/blob/main/src/interpreter.rs
 
+use std::{cell::RefCell, ops::Deref, rc::Rc};
+
+use typed_path::Utf8TypedPathBuf;
+
 use rimu_ast::{BinaryOperator, Expression, SpannedExpression, UnaryOperator};
 use rimu_meta::{Span, Spanned};
 use rimu_value::{
     convert_value_object_to_serde_value_object, Environment, Function, FunctionBody, Number,
     SpannedValue, Value, ValueObject,
 };
-use std::{cell::RefCell, ops::Deref, rc::Rc};
 
 use crate::{common, EvalError, Result};
 
@@ -187,6 +190,13 @@ impl Evaluator {
                         // silent footgun for users coming from string-concat
                         // languages (`host_path("./a") + "/b"` would evaluate
                         // to `HostPath("/b")`, dropping the anchor).
+                        //
+                        // Note(cc): only `/` is stripped, on every build. On a
+                        // build for Windows `PathBuf::join` also replaces the
+                        // path where the right side starts with `\` or names
+                        // a drive, by std's docs of `PathBuf::push`. Read and
+                        // not run. Trigger: a host path extended on a Windows
+                        // machine.
                         (Value::HostPath(left), Value::String(right)) => {
                             let right = right.trim_start_matches('/');
                             Ok(Value::HostPath(left.join(right)))
@@ -196,14 +206,10 @@ impl Evaluator {
                             expected: "string".into(),
                             got: Box::new(right.into()),
                         }),
-                        // TargetPath + String: extend the target path. Leading
-                        // `/`s on the right are stripped so `+` always extends,
-                        // never replaces — `Utf8TypedPathBuf::join` would
-                        // otherwise treat an absolute right side as a fresh
-                        // root, the same footgun HostPath guards against.
+                        // TargetPath + String: extend the target path, by the
+                        // rule of the system it is written for.
                         (Value::TargetPath(left), Value::String(right)) => {
-                            let right = right.trim_start_matches('/');
-                            Ok(Value::TargetPath(left.join(right)))
+                            Ok(Value::TargetPath(extend_target_path(left, &right)))
                         }
                         (Value::TargetPath(_left), right) => Err(EvalError::TypeError {
                             span: right_span,
@@ -656,6 +662,41 @@ fn get_index(
         index += length as isize
     }
     Ok(index as usize)
+}
+
+/// `path` extended by `more`, which `+` gives for a target path and a string.
+/// The separators at the start of `more` are stripped so `+` always extends,
+/// never replaces: `Utf8TypedPathBuf::join` would otherwise treat an absolute
+/// right side as a fresh root, the footgun the HostPath arm of `+` names.
+///
+/// A Unix path strips `/`, its one separator, and joins with it.
+///
+/// A Windows path strips `\` and `/`, since Windows reads each as a
+/// separator, and joins with `\`. Its text is extended here and not by
+/// `join`, which replaces the path where the right side names a drive, as
+/// `D:x`, however many separators were stripped. So two paths that
+/// `target_path()` never makes are extended as text too, where `join` would
+/// read them: a drive alone, as `C:`, gets a `\`, and a path with a verbatim
+/// prefix, as `\\?\C:\x`, keeps a `.` or `..` of the right side.
+///
+/// Past those separators `more` is kept as written, and nothing to add
+/// leaves the path as it was.
+fn extend_target_path(path: Utf8TypedPathBuf, more: &str) -> Utf8TypedPathBuf {
+    match path {
+        Utf8TypedPathBuf::Unix(_) => path.join(more.trim_start_matches('/')),
+        Utf8TypedPathBuf::Windows(_) => {
+            let more = more.trim_start_matches(['\\', '/']);
+            if more.is_empty() {
+                return path;
+            }
+            let mut text = path.into_string();
+            if !text.ends_with(['\\', '/']) {
+                text.push('\\');
+            }
+            text.push_str(more);
+            Utf8TypedPathBuf::from_windows(text)
+        }
+    }
 }
 
 #[cfg(test)]

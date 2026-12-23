@@ -62,6 +62,15 @@ host_path("./dir") + "/sub"
 target_path("/etc/hosts")
 ```
 
+> The path is a Unix path or a Windows path, and its own text says which. A
+> Unix path starts with `/`. A Windows path starts with a drive's root: a
+> letter, `:` and `\`. In a string `\` is written `\\`. The path is kept as
+> it was written, and nothing more of its spelling is checked.
+
+```rimu
+target_path("C:\\Users\\me")
+```
+
 > Concatenating a string to a `target_path` always extends the path. Any
 > leading `/` on the right is stripped, so a stray slash does not silently
 > drop the base.
@@ -74,7 +83,22 @@ target_path("/etc") + "hosts"
 target_path("/etc") + "/hosts"
 ```
 
-> Errors if the input does not start with `/`, or if it is not a string.
+> A Windows path is extended with `\`. Any leading `\` or `/` on the right
+> is stripped, since Windows reads both as a separator. A Unix path strips
+> `/` alone, where a `\` is a character of a name.
+
+```rimu
+target_path("C:\\Users") + "me"
+```
+
+```rimu
+target_path("C:\\Users") + "\\me"
+```
+
+> Errors if the input is neither form, or if it is not a string. So a
+> Windows path with no drive's root is refused. Each of these is the path's
+> own text, before it is written in a string: `C:Users`, `C:/Users`, a UNC
+> path such as `\\server\share` and a device path such as `\\?\C:\Users`.
 
 ## to_string
 

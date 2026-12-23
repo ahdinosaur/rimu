@@ -214,10 +214,17 @@ pub fn host_path() -> Function {
     }
 }
 
-/// Construct a [`Value::TargetPath`] from an absolute unix path string. Errors
-/// if the input doesn't start with `/` — the type's contract is "absolute path
-/// on a remote unix host", and a relative path here is almost always a bug at
-/// the call site.
+/// Construct a [`Value::TargetPath`] from an absolute path string, Unix or
+/// Windows. The stdlib knows nothing of the machine the path is for, so the
+/// text says which it is: a Unix path starts with `/`, and a Windows path
+/// starts with a drive's root, a letter, `:` and `\`, as `C:\`. The path is
+/// held as written, and nothing more of its spelling is checked here.
+///
+/// Errors if the input is neither form. The type's contract is "absolute path
+/// on a remote machine", and a relative path here is almost always a bug at
+/// the call site. So a Windows path with no drive's root is refused: one from
+/// a drive's current directory as `C:x`, one that writes the root as `C:/`, a
+/// UNC path and a device path.
 pub fn target_path() -> Function {
     let function = |span: Span, args: &[Spanned<Value>]| -> Result<SpannedValue, EvalError> {
         let (arg, arg_span) = &args[0].clone().take();
@@ -228,14 +235,21 @@ pub fn target_path() -> Function {
                 got: Box::new(arg.clone().into()),
             });
         };
-        if !s.starts_with('/') {
+        let starts_at_a_drive_s_root = matches!(
+            s.as_bytes(),
+            [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()
+        );
+        let path = if s.starts_with('/') {
+            Utf8TypedPathBuf::from_unix(s)
+        } else if starts_at_a_drive_s_root {
+            Utf8TypedPathBuf::from_windows(s)
+        } else {
             return Err(EvalError::TypeError {
                 span: arg_span.clone(),
-                expected: "absolute unix path (starts with '/')".into(),
+                expected: r"absolute path: a Unix path, which starts with '/', or a Windows path, which starts with a drive's root such as 'C:\'".into(),
                 got: Box::new(arg.clone().into()),
             });
-        }
-        let path = Utf8TypedPathBuf::from_unix(s);
+        };
         Ok(Spanned::new(Value::TargetPath(path), span))
     };
     Function {
@@ -333,31 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn target_path_accepts_absolute() {
-        let path_fn = target_path();
-        let args = vec![Spanned::new(
-            Value::String("/etc/foo".into()),
-            span_with_source(SourceId::empty()),
-        )];
-        let result = rimu_eval::call(span_with_source(SourceId::empty()), path_fn, &args).unwrap();
-        assert_eq!(
-            result.into_inner(),
-            Value::TargetPath(Utf8TypedPathBuf::from_unix("/etc/foo"))
-        );
-    }
-
-    #[test]
-    fn target_path_rejects_relative() {
-        let path_fn = target_path();
-        let args = vec![Spanned::new(
-            Value::String("etc/foo".into()),
-            span_with_source(SourceId::empty()),
-        )];
-        let err = rimu_eval::call(span_with_source(SourceId::empty()), path_fn, &args).unwrap_err();
-        assert!(matches!(err, EvalError::TypeError { .. }));
-    }
-
-    #[test]
     fn host_path_plus_absolute_string_extends() {
         // Leading `/`s on the right are stripped so `+` always extends,
         // never replaces — avoids a string-concat footgun where a stray
@@ -417,6 +406,136 @@ mod tests {
     fn to_string_renders_target_path() {
         let actual = eval_with_stdlib(r#"to_string(target_path("/etc"))"#).unwrap();
         assert_eq!(actual, Value::String("/etc".into()));
+    }
+
+    /// What `target_path` gives for `path`, called as the stdlib's function.
+    fn call_target_path(path: &str) -> Result<Value, EvalError> {
+        let args = vec![Spanned::new(
+            Value::String(path.into()),
+            span_with_source(SourceId::empty()),
+        )];
+        rimu_eval::call(span_with_source(SourceId::empty()), target_path(), &args)
+            .map(|value| value.into_inner())
+    }
+
+    #[test]
+    fn target_path_holds_a_windows_path_as_windows_and_a_unix_path_as_unix() {
+        // The text is compared, since two typed paths are equal by their
+        // parts, whatever separators lie between them.
+        for path in [
+            r"C:\",
+            r"C:\Users\me",
+            r"d:\Program Files\a.b",
+            // Held as written: no spelling is checked or changed.
+            r"C:\Users\..\me\",
+            r"C:\Users/me\\x",
+        ] {
+            let Value::TargetPath(held) = call_target_path(path).unwrap() else {
+                panic!("expected TargetPath for {path:?}");
+            };
+            assert!(held.is_windows(), "{path:?}");
+            assert_eq!(held.as_str(), path);
+        }
+        // A `\` or a drive after the first `/` is a character of a Unix name.
+        for path in ["/", "/etc/foo", "/etc//../foo/", r"/srv/a\b", r"/C:\Users"] {
+            let Value::TargetPath(held) = call_target_path(path).unwrap() else {
+                panic!("expected TargetPath for {path:?}");
+            };
+            assert!(held.is_unix(), "{path:?}");
+            assert_eq!(held.as_str(), path);
+        }
+    }
+
+    #[test]
+    fn target_path_rejects_a_string_of_neither_form_and_names_both() {
+        for path in [
+            "",
+            "etc/foo",
+            r"Users\me",
+            // No root after the drive, or a root written with `/`.
+            "C:",
+            r"C:Users\me",
+            "C:/Users/me",
+            // No drive, a UNC path and a device path.
+            r"\Users\me",
+            r"\\server\share\me",
+            r"\\?\C:\Users\me",
+            // A drive is one ASCII letter.
+            r"1:\Users",
+            r"CD:\Users",
+            r"é:\Users",
+        ] {
+            let Err(EvalError::TypeError { expected, got, .. }) = call_target_path(path) else {
+                panic!("expected a TypeError for {path:?}");
+            };
+            assert_eq!(
+                expected,
+                r"absolute path: a Unix path, which starts with '/', or a Windows path, which starts with a drive's root such as 'C:\'",
+                "{path:?}"
+            );
+            assert_eq!(*got, SerdeValue::String(path.into()));
+        }
+    }
+
+    #[test]
+    fn windows_target_path_plus_string_extends_with_one_backslash() {
+        // Rimu source: `\\` in a string is one `\`.
+        for (code, expected) in [
+            // No leading separator, and one of each kind.
+            (r#"target_path("C:\\Users") + "me""#, r"C:\Users\me"),
+            (r#"target_path("C:\\Users") + "\\me""#, r"C:\Users\me"),
+            (r#"target_path("C:\\Users") + "/me""#, r"C:\Users\me"),
+            // Every leading separator goes, of either kind.
+            (r#"target_path("C:\\Users") + "\\\\me""#, r"C:\Users\me"),
+            (r#"target_path("C:\\Users") + "/\\/me""#, r"C:\Users\me"),
+            // A path that ends in a separator gets no second one.
+            (r#"target_path("C:\\") + "Users""#, r"C:\Users"),
+            (r#"target_path("C:\\") + "\\Users""#, r"C:\Users"),
+            (r#"target_path("C:\\Users/") + "me""#, r"C:\Users/me"),
+            // Past its leading separators the string is kept as written.
+            (r#"target_path("C:\\Users") + "a\\b""#, r"C:\Users\a\b"),
+            (r#"target_path("C:\\Users") + "a/b\\""#, r"C:\Users\a/b\"),
+            // A string that names a drive extends the path too.
+            (r#"target_path("C:\\Users") + "D:\\me""#, r"C:\Users\D:\me"),
+            (r#"target_path("C:\\Users") + "D:me""#, r"C:\Users\D:me"),
+            // Nothing to add leaves the path as it was.
+            (r#"target_path("C:\\Users") + """#, r"C:\Users"),
+            (r#"target_path("C:\\Users") + "\\""#, r"C:\Users"),
+        ] {
+            let Value::TargetPath(actual) = eval_with_stdlib(code).unwrap() else {
+                panic!("expected TargetPath for {code}");
+            };
+            assert!(actual.is_windows(), "{code}");
+            assert_eq!(actual.as_str(), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn unix_target_path_plus_string_keeps_a_leading_backslash() {
+        // A `\` is a character of a Unix name, so only `/` is stripped.
+        let Value::TargetPath(actual) =
+            eval_with_stdlib(r#"target_path("/etc") + "\\foo""#).unwrap()
+        else {
+            panic!("expected TargetPath");
+        };
+        assert!(actual.is_unix());
+        assert_eq!(actual.as_str(), r"/etc/\foo");
+    }
+
+    #[test]
+    fn windows_target_path_prints_and_goes_to_serde_as_written() {
+        let path = eval_with_stdlib(r#"target_path("C:\\Users\\me")"#).unwrap();
+        assert_eq!(path.to_string(), r"C:\Users\me");
+        assert_eq!(
+            SerdeValue::from(path),
+            SerdeValue::String(r"C:\Users\me".into())
+        );
+
+        let actual = eval_with_stdlib(r#"to_string(target_path("C:\\Users\\me"))"#).unwrap();
+        assert_eq!(actual, Value::String(r"C:\Users\me".into()));
+
+        let actual = eval_with_stdlib(r#""prefix:" + target_path("C:\\Users\\me")"#).unwrap();
+        assert_eq!(actual, Value::String(r"prefix:C:\Users\me".into()));
     }
 
     #[test]
