@@ -303,7 +303,12 @@ mod tests {
     /// Run `code` with the stdlib in scope and a source id whose parent is
     /// `/tmp` — `host_path("./x")` resolves to `/tmp/x`.
     fn eval_with_stdlib(code: &str) -> Result<Value, EvalError> {
-        let source = SourceId::from("/tmp/test.rimu".to_string());
+        eval_in_source("/tmp/test.rimu", code)
+    }
+
+    /// Run `code` with the stdlib in scope, as the text of the file `source`.
+    fn eval_in_source(source: &str, code: &str) -> Result<Value, EvalError> {
+        let source = SourceId::from(source.to_string());
         let (Some(expr), errors) = parse_expression(code, source.clone()) else {
             panic!("parse failed");
         };
@@ -366,6 +371,86 @@ mod tests {
         assert_eq!(actual, Value::HostPath(PathBuf::from("/tmp/./dir/sub")));
     }
 
+    /// What `code` gives as a host path, by its text: two `PathBuf`s are equal
+    /// by their parts, whichever separators stand between them.
+    fn host_path_text(source: &str, code: &str) -> String {
+        let Value::HostPath(path) = eval_in_source(source, code).unwrap() else {
+            panic!("expected HostPath from {code}");
+        };
+        path.to_str().unwrap().to_string()
+    }
+
+    // Rests on Windows: `\` separates the parts of a path there alone.
+    #[cfg(windows)]
+    #[test]
+    fn host_path_plus_string_with_a_leading_backslash_extends_on_windows() {
+        for (code, expected) in [
+            (r#"host_path("./dir") + "\\sub""#, r"/tmp\./dir\sub"),
+            (
+                r#"host_path("./dir") + "\\\\server\\share""#,
+                r"/tmp\./dir\server\share",
+            ),
+            (r#"host_path("./dir") + "/\\sub""#, r"/tmp\./dir\sub"),
+        ] {
+            assert_eq!(host_path_text("/tmp/test.rimu", code), expected, "{code}");
+        }
+    }
+
+    // Rests on Windows: a letter and `:` name a drive there alone.
+    #[cfg(windows)]
+    #[test]
+    fn host_path_plus_string_that_names_a_drive_extends_on_windows() {
+        for (code, expected) in [
+            (r#"host_path("./dir") + "D:sub""#, r"/tmp\./dir\D:sub"),
+            (r#"host_path("./dir") + "D:\\sub""#, r"/tmp\./dir\D:\sub"),
+            (r#"host_path("./dir") + "\\D:sub""#, r"/tmp\./dir\D:sub"),
+            (r#"host_path("./dir\\") + "D:sub""#, r"/tmp\./dir\D:sub"),
+        ] {
+            assert_eq!(host_path_text("/tmp/test.rimu", code), expected, "{code}");
+        }
+    }
+
+    // Rests on Windows: `C:` is a drive there alone, and `C:x` is a path from
+    // that drive's current directory, not from its root.
+    #[cfg(windows)]
+    #[test]
+    fn drive_alone_as_host_path_plus_string_extends_from_its_root_on_windows() {
+        for (code, expected) in [
+            (r#"host_path("C:") + "\\Users""#, r"C:\Users"),
+            (r#"host_path("C:") + "/Users""#, r"C:\Users"),
+            (r#"host_path("C:") + "D:sub""#, r"C:\D:sub"),
+            (r#"host_path("C:") + """#, "C:"),
+        ] {
+            assert_eq!(host_path_text("/tmp/test.rimu", code), expected, "{code}");
+        }
+    }
+
+    // Rests on Windows: `\\?\` starts a verbatim path there alone, which is
+    // what `std::fs::canonicalize` gives. A `/` in one is a character of a
+    // name, so `+` has to write the string's own `/` as `\`.
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_host_path_plus_string_extends_by_its_parts_on_windows() {
+        let source = r"\\?\C:\plans\test.rimu";
+        assert_eq!(
+            host_path_text(source, r#"host_path("./dir") + "/a/b""#),
+            r"\\?\C:\plans\dir\a\b"
+        );
+    }
+
+    // Rests on a system that is not Windows: `\` and `:` are characters of a
+    // name there.
+    #[cfg(not(windows))]
+    #[test]
+    fn host_path_plus_string_keeps_a_leading_backslash_and_a_drive_off_windows() {
+        for (code, expected) in [
+            (r#"host_path("./dir") + "\\sub""#, r"/tmp/./dir/\sub"),
+            (r#"host_path("./dir") + "D:sub""#, "/tmp/./dir/D:sub"),
+        ] {
+            assert_eq!(host_path_text("/tmp/test.rimu", code), expected, "{code}");
+        }
+    }
+
     #[test]
     fn target_path_plus_string_joins() {
         // A leading `/` on the right is stripped so `+` always extends, matching
@@ -399,7 +484,13 @@ mod tests {
     #[test]
     fn to_string_renders_host_path() {
         let actual = eval_with_stdlib(r#"to_string(host_path("./foo"))"#).unwrap();
-        assert_eq!(actual, Value::String("/tmp/./foo".into()));
+        // `host_path` joins by the rule of the system it runs on.
+        let expected = if cfg!(windows) {
+            r"/tmp\./foo"
+        } else {
+            "/tmp/./foo"
+        };
+        assert_eq!(actual, Value::String(expected.into()));
     }
 
     #[test]

@@ -1,7 +1,12 @@
 // with help from
 // - https://github.com/DennisPrediger/SLAC/blob/main/src/interpreter.rs
 
-use std::{cell::RefCell, ops::Deref, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::Deref,
+    path::{is_separator, Component, Path, PathBuf, MAIN_SEPARATOR_STR},
+    rc::Rc,
+};
 
 use typed_path::Utf8TypedPathBuf;
 
@@ -183,23 +188,10 @@ impl Evaluator {
                             expected: "list".into(),
                             got: Box::new(right.into()),
                         }),
-                        // HostPath + String: extend the host path. Leading
-                        // `/`s on the right are stripped so `+` always extends,
-                        // never replaces — `PathBuf::join` would otherwise
-                        // treat an absolute right side as a fresh root, a
-                        // silent footgun for users coming from string-concat
-                        // languages (`host_path("./a") + "/b"` would evaluate
-                        // to `HostPath("/b")`, dropping the anchor).
-                        //
-                        // Note(cc): only `/` is stripped, on every build. On a
-                        // build for Windows `PathBuf::join` also replaces the
-                        // path where the right side starts with `\` or names
-                        // a drive, by std's docs of `PathBuf::push`. Read and
-                        // not run. Trigger: a host path extended on a Windows
-                        // machine.
+                        // HostPath + String: extend the host path, by the rule
+                        // of the system this runs on.
                         (Value::HostPath(left), Value::String(right)) => {
-                            let right = right.trim_start_matches('/');
-                            Ok(Value::HostPath(left.join(right)))
+                            Ok(Value::HostPath(extend_host_path(left, &right)))
                         }
                         (Value::HostPath(_left), right) => Err(EvalError::TypeError {
                             span: right_span,
@@ -664,10 +656,48 @@ fn get_index(
     Ok(index as usize)
 }
 
+/// `path` extended by `more`, which `+` gives for a host path and a string, so
+/// `+` always extends, never replaces.
+///
+/// `PathBuf::join` replaces the path in two cases, a silent footgun for users
+/// coming from string-concat languages:
+///
+/// - `more` starts with a separator, as `/b`. Each one at the start is
+///   stripped: `/`, and on Windows `\` too.
+/// - `more` names a drive, as `D:b`, on Windows alone. It is added to the
+///   path's text as written, a `/` in it included.
+///
+/// Where there is something to add, the path is given its separator first,
+/// since `join` adds none to a drive alone: `C:` and `b` would be `C:b`, a
+/// path from that drive's current directory. An empty path is given none, so
+/// it has no base to keep.
+///
+/// Any other `more` is still left to `join`, for a path with a verbatim
+/// prefix, as `\\?\C:\a`. Windows reads a `/`, a `.` or a `..` there as a
+/// plain name, so `join` resolves those of `more` part by part.
+fn extend_host_path(path: PathBuf, more: &str) -> PathBuf {
+    let more = more.trim_start_matches(is_separator);
+    let mut base = path.into_os_string();
+    let last = base.as_encoded_bytes().last().copied();
+    if !more.is_empty() && last.is_some_and(|byte| !is_separator(byte.into())) {
+        base.push(MAIN_SEPARATOR_STR);
+    }
+    let names_a_drive = matches!(
+        Path::new(more).components().next(),
+        Some(Component::Prefix(_))
+    );
+    if names_a_drive {
+        base.push(more);
+        PathBuf::from(base)
+    } else {
+        PathBuf::from(base).join(more)
+    }
+}
+
 /// `path` extended by `more`, which `+` gives for a target path and a string.
 /// The separators at the start of `more` are stripped so `+` always extends,
 /// never replaces: `Utf8TypedPathBuf::join` would otherwise treat an absolute
-/// right side as a fresh root, the footgun the HostPath arm of `+` names.
+/// right side as a fresh root, the footgun `extend_host_path` names.
 ///
 /// A Unix path strips `/`, its one separator, and joins with it.
 ///

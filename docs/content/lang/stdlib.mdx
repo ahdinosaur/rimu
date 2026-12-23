@@ -50,6 +50,10 @@ host_path("./dir") + "sub"
 host_path("./dir") + "/sub"
 ```
 
+> On Windows any leading `\` is stripped too, since Windows reads `\` and `/`
+> each as a separator. A string that names a drive, such as `D:sub`, extends
+> the path as well. On every other system `\` and `:` are characters of a name.
+
 > Errors if the call appears in a source without a parent directory (e.g. an
 > empty source id), or if the argument is not a string.
 
