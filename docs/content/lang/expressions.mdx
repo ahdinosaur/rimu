@@ -265,6 +265,8 @@ string[2]
 
 An index into a string counts characters, each a Unicode scalar value, not bytes, so `"é𝄞x"[1]` is `"𝄞"`.
 
+A negative index into a list or a string counts back from the end, so `[1, 2, 3][-1]` is `3` and `[1, 2, 3][-3]` is `1`.
+
 ```rimu
 object["a"]
 ```
@@ -290,6 +292,8 @@ string[2:5]
 ```
 
 A slice of a string counts characters, as an index does, so `"é𝄞x"[1:]` is `"𝄞x"`.
+
+A negative start or end counts back from the end, as an index does, so `[1, 2, 3][-2:]` is `[2, 3]`.
 
 ## Notes
 

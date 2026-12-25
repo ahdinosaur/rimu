@@ -635,7 +635,7 @@ fn get_index(
             got: Box::new(value.into()),
         });
     };
-    let is_under = index <= -(length as isize);
+    let is_under = index < -(length as isize);
     let is_over = if !is_range_end {
         index >= length as isize
     } else {
